@@ -2052,6 +2052,11 @@
                 ]
               },
               "description": "Each takes the place of the joint's second board. Each first board gets the joint with each second board it touches."
+            },
+            "rules": {
+              "type": "string",
+              "title": "Rules by board name (optional)",
+              "description": "As in nailer = none; end = Dowels. A rule is for a pair when a board's name holds the word; the first wins. Other pairs get Joint, or none if empty."
             }
           }
         },

@@ -232,25 +232,35 @@ pub(super) fn replace_joint(params: &str) -> Result<String, PluginError> {
 /// has a joint of this kind is left alone: the joint repeated may be among the boards, and a second
 /// run makes only what is missing. A script may give the kind in `with` and its `settings` instead of
 /// a joint, or on top of one.
+///
+/// With `rules` (see rules.rs), a pair gets the joint of the first rule its boards' names match, or
+/// no joint. The pairs no rule is for get the joint named in `joint` or `with`, and none when neither
+/// is given. The kinds of joint a run makes then stand for one another: a pair that has one is left.
 pub(super) fn repeat_joint(params: &str) -> Result<String, PluginError> {
     let p: Value = serde_json::from_str(params).map_err(|e| invalid("params", e.to_string()))?;
+    let rules = match p.get("rules") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(v) => {
+            let text = v.as_str().ok_or_else(|| invalid("rules", "expected a line of text"))?;
+            rules::parse(text).map_err(|reason| invalid("rules", reason))?
+        }
+    };
     let mut kept = Joints::load_following()?;
     kept.take_editing();
     let with = p.get("with").and_then(Value::as_str).map(choice).filter(|k| !k.is_empty());
-    let (entry, mut stored) = match with {
-        Some(kind) => (entry_of_kind(kind).ok_or_else(|| invalid("with", format!("unknown kind of joint `{kind}`")))?, json!({})),
-        None => {
-            let i = pick_to_repeat(&mut kept, &p)?;
-            let joint = &kept.list()[i];
-            let kind = joint.get("entry").and_then(Value::as_str).unwrap_or_default();
-            let entry = entry_of_kind(kind).ok_or_else(|| invalid("joint", format!("unknown kind of joint `{kind}`")))?;
-            (entry, joint.get("params").cloned().unwrap_or_else(|| json!({})))
+    let named = p.get("joint").and_then(Value::as_str).is_some_and(|t| !t.trim().is_empty());
+    let mut default = match with {
+        Some(kind) => {
+            let entry = entry_of_kind(kind).ok_or_else(|| invalid("with", format!("unknown kind of joint `{kind}`")))?;
+            Some((entry, json!({})))
         }
+        None if rules.is_empty() || named => {
+            let i = pick_to_repeat(&mut kept, &p)?;
+            Some(template(&mut kept, i, "joint")?)
+        }
+        None => None,
     };
-    let [one, other] = summary::pick_fields(entry) else {
-        return Err(invalid("joint", "a groove is cut in one board; only a joint between two boards can be repeated"));
-    };
-    if let Some(settings) = p.get("settings") {
+    if let (Some((_, stored)), Some(settings)) = (default.as_mut(), p.get("settings")) {
         let Some(settings) = settings.as_object() else {
             return Err(invalid("settings", "expected an object of the joint's fields and their new values"));
         };
@@ -258,8 +268,24 @@ pub(super) fn repeat_joint(params: &str) -> Result<String, PluginError> {
             stored[field] = value.clone();
         }
     }
-    // Only boards that touch are joined: none is moved.
-    stored["align"] = json!(false);
+    // What each rule makes, then what the other pairs get. Every rule's joint is found before
+    // anything is cut.
+    let mut makes = Vec::new();
+    for rule in &rules {
+        makes.push(match &rule.joint {
+            Some(joint) => Some(rule_joint(&mut kept, &rule.text, joint)?),
+            None => None,
+        });
+    }
+    makes.push(default);
+    for (entry, stored) in makes.iter_mut().flatten() {
+        if summary::pick_fields(entry).len() != 2 {
+            let field = if rules.is_empty() { "joint" } else { "rules" };
+            return Err(invalid(field, "a groove is cut in one board; only a joint between two boards can be repeated"));
+        }
+        // Only boards that touch are joined: none is moved.
+        stored["align"] = json!(false);
+    }
 
     let (firsts, seconds) = (many(&p, "first")?, many(&p, "second")?);
     let named: Vec<(&str, &str)> = firsts.iter().map(|n| ("first", n.as_str())).chain(seconds.iter().map(|n| ("second", n.as_str()))).collect();
@@ -278,33 +304,48 @@ pub(super) fn repeat_joint(params: &str) -> Result<String, PluginError> {
     let live = kept.live()?;
     let mut joined: Vec<Vec<String>> = Vec::new();
     for i in live {
-        if kept.list()[i].get("entry").and_then(Value::as_str) == Some(entry) {
+        let has = kept.list()[i].get("entry").and_then(Value::as_str);
+        if makes.iter().flatten().any(|(entry, _)| Some(*entry) == has) {
             joined.push(kept.boards(i));
         }
     }
-    let total = pairs.len();
     // Screws picked the other way round, a shelf then the side it stands against, would run through the
     // shelf from end to end: that pair is taken as side, then shelf. The other joints take either order.
-    let backwards = |a: usize, b: usize| entry == "screws" && crate::screw::backwards(&first_boxes[a], &second_boxes[b]);
-    let todo: Vec<(&String, &String, bool)> = pairs
-        .iter()
-        .map(|&(a, b)| if backwards(a, b) { (&seconds[b], &firsts[a], true) } else { (&firsts[a], &seconds[b], false) })
-        .filter(|(a, b, _)| !joined.iter().any(|boards| boards.contains(a) && boards.contains(b)))
-        .collect();
-    let already = total - todo.len();
+    let backwards = |a: usize, b: usize| crate::screw::backwards(&first_boxes[a], &second_boxes[b]);
+    let mut used = vec![false; rules.len()];
+    let (mut todo, mut skipped, mut already) = (Vec::new(), Vec::new(), 0);
+    for &(a, b) in &pairs {
+        let rule = rules::first(&rules, &firsts[a], &seconds[b]);
+        if let Some(r) = rule {
+            used[r] = true;
+        }
+        let Some((entry, stored)) = &makes[rule.unwrap_or(rules.len())] else {
+            skipped.push(format!("{} / {}", firsts[a], seconds[b]));
+            continue;
+        };
+        let turned = *entry == "screws" && backwards(a, b);
+        let (one, other) = if turned { (&seconds[b], &firsts[a]) } else { (&firsts[a], &seconds[b]) };
+        if joined.iter().any(|boards| boards.contains(one) && boards.contains(other)) {
+            already += 1;
+            continue;
+        }
+        todo.push((*entry, stored, one, other, turned));
+    }
 
     let before = prints_now()?;
     let budget = update_budget(&p);
     let (mut names, mut touched, mut fresh, mut swapped) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut need = CALL_GUESS;
-    for (k, (a, b, turned)) in todo.iter().enumerate() {
+    for (k, (entry, stored, a, b, turned)) in todo.iter().enumerate() {
         if k > 0 && !room(need, budget) {
             break;
         }
         let was = format!("{}: {a} / {b}", label(entry));
         craft::plugin::control::progress(k as f32 / todo.len() as f32, &format!("{was} ({}/{})", k + 1, todo.len()));
-        stored[*one] = json!(a);
-        stored[*other] = json!(b);
+        let mut stored = (*stored).clone();
+        let fields = summary::pick_fields(entry);
+        stored[fields[0]] = json!(a);
+        stored[fields[1]] = json!(b);
         let params = stored.to_string();
         let start = calls();
         joint(entry, &params).map_err(|e| explained(e, |reason| format!("`{was}` cannot be made, so nothing was changed: {reason}")))?;
@@ -322,35 +363,97 @@ pub(super) fn repeat_joint(params: &str) -> Result<String, PluginError> {
     }
     let remaining = todo.len() - names.len();
     let note = |level, text: String| craft::plugin::log::log(level, &tr(&text));
+    let quoted = |list: &[&str]| list.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ");
     use craft::plugin::log::Level;
     if remaining > 0 {
         note(Level::Warn, format!("{} joints made, {remaining} left: run Repeat a joint again on the same boards to finish.", names.len()));
     }
     if !swapped.is_empty() {
-        let list = swapped.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ");
+        let list = quoted(&swapped.iter().map(String::as_str).collect::<Vec<_>>());
         note(Level::Info, format!("screwed the other way round, as the screws only fit through the second board: {list}"));
     }
     if already > 0 {
-        note(Level::Info, format!("{already} pairs already have this kind of joint: left as they are."));
+        note(Level::Info, if rules.is_empty() {
+            format!("{already} pairs already have this kind of joint: left as they are.")
+        } else {
+            format!("{already} pairs already have a joint of these kinds: left as they are.")
+        });
+    }
+    if !skipped.is_empty() {
+        let list = quoted(&skipped.iter().map(String::as_str).collect::<Vec<_>>());
+        note(Level::Info, format!("the rules give these pairs no joint: {list}"));
+    }
+    let unused: Vec<&str> = rules.iter().zip(&used).filter(|(_, used)| !**used).map(|(r, _)| r.text.as_str()).collect();
+    if !unused.is_empty() {
+        note(Level::Warn, format!("these rules were for no pair of boards: {}", quoted(&unused)));
     }
     if !alone.is_empty() {
-        let list = alone.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ");
+        let list = quoted(&alone.iter().map(|n| n.as_str()).collect::<Vec<_>>());
         note(Level::Warn, format!("these boards touch none of the second boards, so they got no joint: {list}"));
     }
     if !names.is_empty() {
         sync_summary(&mut kept, &touched, &before, &fresh, false)?;
         kept.save()?;
     }
-    Ok(json!({
-        "kind": entry,
+    let mut out = json!({
         "made": names.len(),
         "remaining": remaining,
         "already_joined": already,
         "touching_none": alone,
         "swapped": swapped,
         "joints": names,
-    })
-    .to_string())
+    });
+    if rules.is_empty() {
+        out["kind"] = json!(makes.last().and_then(Option::as_ref).map(|(entry, _)| *entry));
+    } else {
+        out["skipped"] = json!(skipped);
+        out["unused_rules"] = json!(unused);
+    }
+    Ok(out.to_string())
+}
+
+/// The entry and settings of joint `i`, to make it again on other boards.
+fn template(kept: &mut Joints, i: usize, field: &str) -> Result<(&'static str, Value), PluginError> {
+    let joint = &kept.list()[i];
+    let kind = joint.get("entry").and_then(Value::as_str).unwrap_or_default();
+    let entry = entry_of_kind(kind).ok_or_else(|| invalid(field, format!("unknown kind of joint `{kind}`")))?;
+    Ok((entry, joint.get("params").cloned().unwrap_or_else(|| json!({}))))
+}
+
+/// The joint a rule names: its whole name, or else part of it. Several may match when they are of
+/// one kind with the same settings, as the joints a repeat made: "Dowels" then stands for any of
+/// them, so that the same rules run again.
+fn rule_joint(kept: &mut Joints, rule: &str, text: &str) -> Result<(&'static str, Value), PluginError> {
+    let live = kept.live()?;
+    let lower = text.to_lowercase();
+    let names: Vec<(usize, String)> = live.iter().map(|&i| (i, kept.name(i).to_lowercase())).collect();
+    let mut found: Vec<usize> = names.iter().filter(|(_, n)| *n == lower).map(|(i, _)| *i).collect();
+    if found.is_empty() {
+        found = names.iter().filter(|(_, n)| n.contains(&lower)).map(|(i, _)| *i).collect();
+    }
+    let settings = |kept: &mut Joints, i: usize| -> Result<(&'static str, Value), PluginError> {
+        let (entry, mut stored) = template(kept, i, "rules")?;
+        if let Some(map) = stored.as_object_mut() {
+            map.retain(|field, _| field != "align" && !PICK_FIELDS.contains(&field.as_str()));
+        }
+        Ok((entry, stored))
+    };
+    let Some((&first, rest)) = found.split_first() else {
+        let all = live.iter().map(|&i| format!("`{}`", kept.name(i))).collect::<Vec<_>>().join(", ");
+        return Err(invalid("rules", if all.is_empty() {
+            format!("`{rule}` names a joint, and this design has none yet: make it once on one pair of boards")
+        } else {
+            format!("`{rule}` names no joint of this design; the joints are: {all}")
+        }));
+    };
+    let one = settings(kept, first)?;
+    for &i in rest {
+        if settings(kept, i)? != one {
+            let several = found.iter().map(|&i| format!("`{}`", kept.name(i))).collect::<Vec<_>>().join(", ");
+            return Err(invalid("rules", format!("`{rule}` matches joints with different settings: {several}. Type more of the name")));
+        }
+    }
+    Ok(one)
 }
 
 /// The joint to repeat: the one named or picked, or the only one in the design.

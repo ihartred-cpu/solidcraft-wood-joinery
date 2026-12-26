@@ -663,6 +663,31 @@ côtés). Chaque première pièce reçoit l'assemblage avec chaque deuxième pi�
   Avec `joint`, `settings` contient les champs à changer. La réponse donne `made`, `remaining`,
   `already_joined`, `touching_none` et `swapped`.
 
+### Règles par nom de pièce
+
+Une seule exécution peut donner des assemblages différents selon les pièces, et n'en donner aucun à
+certaines. Faites chaque assemblage une fois, sur une paire, puis remplissez *Règles par nom de
+pièce* dans la fenêtre **Répéter** :
+
+```
+tasseau = aucun; joue finie = Dowels; * = Screws
+```
+
+- Une règle s'écrit `noms de pièces = assemblage`. Les règles sont séparées par `;`, les noms d'une
+  même règle par `,`.
+- Une règle vaut pour une paire quand le nom d'une des deux pièces contient un de ses noms, sans
+  tenir compte des majuscules. Avec un `*`, elle porte sur le nom entier : `joue*` vaut pour
+  `Joue gauche`, pas pour `Petite joue` ; `*` vaut pour toutes les paires.
+- La première règle qui vaut pour une paire l'emporte : mettez les règles `aucun` en premier.
+- L'assemblage est l'un de ceux de la conception, par son nom ou une partie, ou `aucun` (`none`).
+  `Dowels` seul suffit tant que les assemblages à tourillons ainsi désignés ont les mêmes réglages.
+- Les paires sans règle reçoivent l'assemblage du champ *Assemblage*. Laissez-le vide pour qu'elles
+  n'en reçoivent aucun.
+- Une paire qui a déjà un assemblage d'une des sortes de l'exécution est laissée telle quelle : pas
+  de tourillons par-dessus des vis, et les mêmes règles se relancent après l'ajout d'une étagère.
+- Une règle qui n'a concerné aucune paire est nommée dans le journal de l'extension. La réponse à un
+  script donne aussi `skipped`, les paires laissées sans assemblage, et `unused_rules`.
+
 ## Mettre à jour les assemblages après un changement
 
 Les usinages d'un assemblage sont de simples boîtes et cylindres à cotes fixes : ils ne suivent

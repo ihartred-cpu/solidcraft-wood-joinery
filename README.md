@@ -616,6 +616,27 @@ second board it touches.
   With `joint`, `settings` holds the fields to change. The reply gives `made`, `remaining`,
   `already_joined`, `touching_none` and `swapped`.
 
+### Rules by board name
+
+One run can give different boards different joints, and leave some without. Make each joint once,
+on one pair, then fill *Rules by board name* in the **Repeat joint** form:
+
+```
+nailer = none; finished end = Dowels; * = Screws
+```
+
+- A rule is `board names = joint`. Rules are separated by `;`, several names of one rule by `,`.
+- A rule is for a pair when the name of either board holds one of its names, in any case. With a
+  `*` it stands for the whole name: `end*` is for `End left`, not `Left end`; `*` is for every pair.
+- The first rule that is for a pair wins, so put the `none` rules first.
+- The joint is one of the design's, by its name or part of it, or `none`. `Dowels` alone is enough
+  while the dowel joints it matches all have the same settings.
+- The pairs no rule is for get the joint of *Joint*. Leave it empty to give them none.
+- A pair that already has a joint of one of the run's kinds is left as it is, so a pair never gets
+  dowels on top of screws, and the same rules can be run again after you add a shelf.
+- A rule that was for no pair is named in the plugin log. The reply to a script also gives `skipped`,
+  the pairs given no joint, and `unused_rules`.
+
 ## Update joints after a change
 
 A joint's cuts are plain boxes and cylinders at fixed sizes: they do not follow a parameter. So

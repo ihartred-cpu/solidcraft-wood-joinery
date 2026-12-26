@@ -15,6 +15,7 @@ use crate::mark;
 use crate::loose;
 use crate::miter;
 use crate::params;
+use crate::rules;
 use crate::scarf;
 use crate::screw;
 use crate::slant::Tool;

@@ -1363,6 +1363,37 @@ def main():
         got = c.cli("repeat_many", [*carcass(12), repeat(many, **{"with": "dowels", "settings": {**edges, "dowel_bodies": False}}), stored])
         c.report(got[-2]["result"]["made"] == 24 and len(got[-1]["document"]["joints"]) == 24, f"24 pairs in one run: {got[-2]['result']['made']} joints")
 
+        # Rules by board name: dowels on the finished end, screws elsewhere, nothing on a nailer.
+        def kitchen():
+            return [box("Finished end", [0, 0, 0], (18, 580, 700), first=True), box("Right", [582, 0, 0], (18, 580, 700)),
+                    box("Bottom", [18, 0, 0], (564, 580, 18)), box("Top", [18, 0, 682], (564, 580, 18)), box("Nailer", [18, 480, 600], (564, 100, 18))]
+
+        screws = {**edges, "diameter": 4, "length": 45}
+        templates = [c.run("dowels", {"first": "Bottom", "second": "Finished end", **edges, "diameter": 8, "length": 35}),
+                     c.run("screws", {"first": "Right", "second": "Bottom", **screws})]
+        boards_of = {"first": ["Bottom", "Top", "Nailer"], "second": ["Finished end", "Right"]}
+        ruled = lambda rules, **extra: c.run("repeat-joint", {**boards_of, "rules": rules, **extra})
+        rules = "nailer = none; finished = Dowels; * = Screws"
+        by_hand = c.cli("rules_by_hand", [*kitchen(), *templates, c.run("dowels", {"first": "Top", "second": "Finished end", **edges, "diameter": 8, "length": 35}),
+                                          c.run("screws", {"first": "Right", "second": "Top", **screws}), MEASURE])[-1]
+        got = c.cli("rules", [*kitchen(), *templates, ruled(rules), MEASURE, stored, ruled(rules), MEASURE, update, MEASURE])
+        made, after, kept, again = got[-7]["result"], got[-6], got[-5]["document"]["joints"], got[-4]["result"]
+        c.report(made["made"] == 2 and made["already_joined"] == 2 and made["skipped"] == ["Nailer / Finished end", "Nailer / Right"] and made["unused_rules"] == []
+                 and made["swapped"] == ["Screws: Right / Top"], f"rules by board name: dowels on the finished end, screws on the other side, none on the nailer: {made}")
+        c.report(bodies_of(after) == bodies_of(by_hand) and sorted(k["entry"] for k in kept) == ["dowels", "dowels", "screws", "screws"], f"the same boards as four joints made one by one: {[k['name'] for k in kept]}")
+        c.report(again["made"] == 0 and again["already_joined"] == 4 and bodies_of(got[-3]) == bodies_of(after) == bodies_of(got[-1]),
+                 f"the same rules run again, several joints matching each name, make nothing twice: {again}")
+        got = c.cli("rules_default", [*kitchen(), *templates, ruled("nailer, gizmo = none; shelf = Dowels", joint="Screws: Right / Bottom")])[-1]["result"]
+        c.report(got["made"] == 2 and got["unused_rules"] == ["shelf = Dowels"] and all(j.startswith("Screws") for j in got["joints"]),
+                 f"pairs no rule is for get the joint named, and a rule for no pair is reported: {got}")
+        got = c.cli("rules_only", [*kitchen(), *templates, ruled("top = Dowels")])[-1]["result"]
+        c.report(got["joints"] == ["Dowels: Top / Finished end", "Dowels: Top / Right"] and len(got["skipped"]) == 4, f"with no joint named, the pairs no rule is for get none: {got}")
+        other = c.run("dowels", {"first": "Top", "second": "Right", "diameter": 6, "length": 30, "count": 2})
+        for name, text, rules_text, reason in (("rules_syntax", "a rule without =", "nailer none", "is not a rule"),
+                                               ("rules_unknown", "a rule that names no joint", "top = Biscuits", "names no joint of this design"),
+                                               ("rules_differ", "a name that matches joints with different settings", "top = Dowels", "different settings")):
+            c.refuse_entry(name, text, [*kitchen(), *templates, other], "repeat-joint", {**boards_of, "rules": rules_text}, reason)
+
         # The same in a design set to inches, its boards 3/4 in and its distances in inches.
         def inch_case(units):
             case = [box("Left", [0, 0, 0], (0.75 * i, 23.5 * i, 30.5 * i)), box("Right", [23.25 * i, 0, 0], (0.75 * i, 23.5 * i, 30.5 * i)),
